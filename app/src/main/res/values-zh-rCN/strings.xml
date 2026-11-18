@@ -478,7 +478,7 @@
         <item quantity="other">%1$s 剧集</item>
     </plurals>
     <string name="enable_reactive_homepage">启用响应式主页</string>
-    <string name="not_set">未设置</string>
+    <string name="not_set" tools:override="true">未设置</string>
     <string name="lbl_album_artists">专辑艺术家</string>
     <string name="because_you_watched">因为你看过 %1$s</string>
     <string name="disable_ui_mode_warning">禁用设备类型警告</string>
