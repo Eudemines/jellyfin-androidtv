@@ -15,7 +15,7 @@ fun releaseTime(): String {
 }
 
 android {
-	val projectVersion = "1150.18.8"
+	val projectVersion = "1300.20.0"
 	namespace = "org.jellyfin.androidtv"
 //		val selfAppId = namespace!!;
 	val selfAppId = "com.fengymi.jellyfin.androidtv"
