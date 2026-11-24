@@ -1,6 +1,9 @@
 *.iml
 .DS_Store
 local.properties
+*.jks
+*.keystore
+.workbuddy/
 
 /.idea
 .gradle
