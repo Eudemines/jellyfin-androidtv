@@ -1314,8 +1314,10 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                 eligibleAudioTrack = getCurrentMediaSource().getDefaultAudioStreamIndex();
             }
 
-            // 修改
-            if (chineseAudioSelector != null) {
+            // 修改：仅在用户尚未明确选择音轨时应用中文音轨优先。
+            // onPrepared() 会在每次缓冲/暂停恢复播放时触发，若此处无条件覆盖，
+            // 会把用户手动切换后保存在 mCurrentOptions 中的音轨强行改回中文。
+            if (chineseAudioSelector != null && mCurrentOptions.getAudioStreamIndex() == null) {
                 Integer localBestGuess = chineseAudioSelector.getBestMatchStream(getCurrentMediaSource().getMediaStreams());
                 if (localBestGuess != null) {
                     eligibleAudioTrack = localBestGuess;

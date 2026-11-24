@@ -289,6 +289,17 @@ fun SettingsPlaybackAdvancedScreen() {
 		}
 
 		item {
+			var chineseAudioBehaviour by rememberPreference(userPreferences, UserPreferences.chineseAudioBehaviour)
+
+			ListButton(
+				headingContent = { Text(stringResource(R.string.pref_audio_chinese)) },
+				trailingContent = { Checkbox(checked = chineseAudioBehaviour) },
+				onClick = { chineseAudioBehaviour = !chineseAudioBehaviour },
+				modifier = Modifier.focusKey("chinese_audio_behavior")
+			)
+		}
+
+		item {
 			var preferExoPlayerFfmpeg by rememberPreference(userPreferences, UserPreferences.preferExoPlayerFfmpeg)
 			ListButton(
 				headingContent = { Text(stringResource(R.string.prefer_exoplayer_ffmpeg)) },

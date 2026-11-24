@@ -168,9 +168,11 @@ public class ChineseBestAudioSelector implements BestStreamSelector {
             return null;
         }
 
-        int i = mediaStreams.indexOf(bastMatchMediaStream);
-        Timber.d("getBestMatchStream %s %d", bastMatchMediaStream.getDisplayTitle(),  i);
-        return i;
+        // 返回 Jellyfin 的 MediaStream.index（switchAudioStream 使用它），
+        // 而不是媒体流列表中的下标——两者在有外部字幕流/多视频流时并不相等。
+        Integer streamIndex = bastMatchMediaStream.getIndex();
+        Timber.d("getBestMatchStream %s %d", bastMatchMediaStream.getDisplayTitle(), streamIndex);
+        return streamIndex;
     }
 
     protected int getBestSortLevel(String title) {
