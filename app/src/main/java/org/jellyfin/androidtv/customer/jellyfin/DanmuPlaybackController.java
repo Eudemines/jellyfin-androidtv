@@ -1,6 +1,7 @@
 package org.jellyfin.androidtv.customer.jellyfin;
 
 import android.content.Context;
+import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 
@@ -50,6 +51,32 @@ public class DanmuPlaybackController extends PlaybackController {
     private float videoSpeed = 1.0f;
     private boolean mDanmaKuShow;
 
+    // 弹幕时间同步：DanmakuTimer.useVideoTime=true 时，弹幕库每帧读取静态 videoTime。
+    // 原实现仅在 500ms 的进度循环中写入，导致弹幕每 0.5 秒才推进一次，表现为掉帧/跳动。
+    // 这里用 ~16ms 的高频任务从 ExoPlayer 实时位置写入，使弹幕与视频逐帧对齐。
+    private static final long DANMAKU_TIME_SYNC_INTERVAL = 16L;
+    private boolean danmakuTimeSyncRunning = false;
+    private final Runnable danmakuTimeSyncRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!danmakuTimeSyncRunning) return;
+            // fragment 已销毁（退出播放器）则自停，避免 Handler 持有引用造成泄漏
+            if (!hasFragment()) {
+                stopDanmakuTimeSync();
+                return;
+            }
+            try {
+                if (hasInitializedVideoManager() && isPlaying() && mDanmakuView != null && mDanmakuView.isPrepared()) {
+                    DanmakuTimer.videoTime = mVideoManager.getCurrentPosition();
+                }
+            } finally {
+                if (danmakuTimeSyncRunning) {
+                    mHandler.postDelayed(this, DANMAKU_TIME_SYNC_INTERVAL);
+                }
+            }
+        }
+    };
+
     private BaseItemDto danmuItem;
 
     public DanmuPlaybackController(List<BaseItemDto> items, CustomPlaybackOverlayFragment fragment) {
@@ -69,7 +96,25 @@ public class DanmuPlaybackController extends PlaybackController {
         mDanmaKuShow = customerUserPreferences.isDanmuController();
         this.danmuApi = KoinJavaComponent.get(DanmuApi.class);
         initDanmaku();
+        startDanmakuTimeSync();
 //        DanmakuTimer.useOrigin = true;
+    }
+
+    /**
+     * 启动高频弹幕时间同步任务（约 60fps），仅在首次 init 时启动一次。
+     */
+    private void startDanmakuTimeSync() {
+        if (danmakuTimeSyncRunning) return;
+        danmakuTimeSyncRunning = true;
+        mHandler.post(danmakuTimeSyncRunnable);
+    }
+
+    /**
+     * 停止高频弹幕时间同步任务，播放结束/出错时调用，避免后台空转。
+     */
+    private void stopDanmakuTimeSync() {
+        danmakuTimeSyncRunning = false;
+        mHandler.removeCallbacks(danmakuTimeSyncRunnable);
     }
 
     @Override
@@ -238,12 +283,19 @@ public class DanmuPlaybackController extends PlaybackController {
                     CustomerCommonUtils.show(context, "该视频没有弹幕");
                 }
             } else {
-                CustomerCommonUtils.show(context, "获取弹幕失败:" + e.getMessage());
+                // 部分异常（如无 message 的网络/解析错误）getMessage() 为 null，
+                // 直接拼接会显示 "获取弹幕失败:null"，这里做兜底。
+                String errorDetail = e.getMessage();
+                CustomerCommonUtils.show(context,
+                        TextUtils.isEmpty(errorDetail) ? "获取弹幕失败" : "获取弹幕失败：" + errorDetail);
             }
             Timber.e(e, "获取弹幕失败");
         }
 
-        if (danmuXmlFileById == null) {
+        if (danmuXmlFileById == null || danmuXmlFileById.getContent() == null) {
+            // 服务端返回空内容时不要构造 ByteArrayInputStream(null)（会 NPE），
+            // 视作该视频暂无弹幕，静默返回空流由上层创建空解析器。
+            Timber.i("该视频暂无弹幕内容");
             return null;
         }
 
@@ -373,12 +425,11 @@ public class DanmuPlaybackController extends PlaybackController {
     @Override
     protected void refreshCurrentPosition() {
         super.refreshCurrentPosition();
-        DanmakuTimer.videoTime = mCurrentPosition;
-//        if (customerUserPreferences.isDanmuFps()) {
-//            long currentTime = getDanmakuView().getCurrentTime();
-//
-//            Timber.d("当前弹幕时间: 视频=%d, 弹幕=%d, 时间差=%d", mCurrentPosition, currentTime, (currentTime - mCurrentPosition));
-//        }
+        // 高频同步任务在播放时会逐帧写入 videoTime；这里仅在任务未运行（如播放未开始）
+        // 时用低频位置兜底，避免 500ms 的旧值周期性覆盖高频值造成弹幕回跳。
+        if (!danmakuTimeSyncRunning || !isPlaying()) {
+            DanmakuTimer.videoTime = mCurrentPosition;
+        }
     }
 
     public IDanmakuView getDanmakuView() {
