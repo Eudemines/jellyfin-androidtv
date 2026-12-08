@@ -22,9 +22,14 @@ import org.koin.java.KoinJavaComponent;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import master.flame.danmaku.controller.IDanmakuView;
 import master.flame.danmaku.danmaku.loader.ILoader;
@@ -39,27 +44,54 @@ import master.flame.danmaku.danmaku.parser.BaseDanmakuParser;
 import master.flame.danmaku.danmaku.parser.IDataSource;
 import timber.log.Timber;
 
+/**
+ * 弹幕播放控制器，在 {@link PlaybackController} 基础上叠加弹幕加载、解析、同步与显示控制。
+ *
+ * @author fengymi
+ */
 public class DanmuPlaybackController extends PlaybackController {
+    /** 默认播放速率，等于该值时无需向弹幕引擎单独设置 */
+    private static final float DEFAULT_VIDEO_SPEED = 1.0f;
+    /** 弹幕引擎最大显示行数上限 */
+    private static final int DANMAKU_MAX_LINES = 3;
+    /** HashMap 初始容量：滚动与顶部两类弹幕 */
+    private static final int DANMAKU_MAP_INITIAL_CAPACITY = 4;
+
     private DanmuApi danmuApi;
     private CustomerUserPreferences customerUserPreferences;
 
-    private BaseDanmakuParser mParser;//解析器对象
-    private IDanmakuView mDanmakuView;//弹幕view
+    /** 解析器对象 */
+    private BaseDanmakuParser mParser;
+    /** 弹幕 view */
+    private IDanmakuView mDanmakuView;
     private DanmakuContext mDanmakuContext;
 
     private volatile long mDanmakuStartSeekPosition = -1;
-    private float videoSpeed = 1.0f;
-    private boolean mDanmaKuShow;
+    private float videoSpeed = DEFAULT_VIDEO_SPEED;
+    private boolean mDanmakuShow;
 
-    // 弹幕时间同步：DanmakuTimer.useVideoTime=true 时，弹幕库每帧读取静态 videoTime。
-    // 原实现仅在 500ms 的进度循环中写入，导致弹幕每 0.5 秒才推进一次，表现为掉帧/跳动。
-    // 这里用 ~16ms 的高频任务从 ExoPlayer 实时位置写入，使弹幕与视频逐帧对齐。
+    /**
+     * 弹幕时间同步间隔（毫秒）。DanmakuTimer.useVideoTime=true 时弹幕库每帧读取静态 videoTime，
+     * 原实现仅在 500ms 的进度循环中写入，导致弹幕每 0.5 秒才推进一次，表现为掉帧/跳动；
+     * 这里用 ~16ms 的高频任务从 ExoPlayer 实时位置写入，使弹幕与视频逐帧对齐。
+     */
     private static final long DANMAKU_TIME_SYNC_INTERVAL = 16L;
+    /**
+     * 弹幕加载单线程池，避免每次切换剧集都显式创建线程。
+     * 显式使用 ThreadPoolExecutor 构造，明确核心/最大线程数与队列，规避 Executors 工厂的资源耗尽风险。
+     */
+    private static final ExecutorService DANMAKU_LOAD_EXECUTOR = new ThreadPoolExecutor(
+            1, 1,
+            0L, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(),
+            new ThreadPoolExecutor.CallerRunsPolicy());
     private boolean danmakuTimeSyncRunning = false;
     private final Runnable danmakuTimeSyncRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!danmakuTimeSyncRunning) return;
+            if (!danmakuTimeSyncRunning) {
+                return;
+            }
             // fragment 已销毁（退出播放器）则自停，避免 Handler 持有引用造成泄漏
             if (!hasFragment()) {
                 stopDanmakuTimeSync();
@@ -93,18 +125,19 @@ public class DanmuPlaybackController extends PlaybackController {
         super.init(mgr, fragment);
         mDanmakuView = fragment.binding.danmuView;
         mDanmakuView.showFPS(customerUserPreferences.isDanmuFps());
-        mDanmaKuShow = customerUserPreferences.isDanmuController();
+        mDanmakuShow = customerUserPreferences.isDanmuController();
         this.danmuApi = KoinJavaComponent.get(DanmuApi.class);
         initDanmaku();
         startDanmakuTimeSync();
-//        DanmakuTimer.useOrigin = true;
     }
 
     /**
      * 启动高频弹幕时间同步任务（约 60fps），仅在首次 init 时启动一次。
      */
     private void startDanmakuTimeSync() {
-        if (danmakuTimeSyncRunning) return;
+        if (danmakuTimeSyncRunning) {
+            return;
+        }
         danmakuTimeSyncRunning = true;
         mHandler.post(danmakuTimeSyncRunnable);
     }
@@ -119,7 +152,7 @@ public class DanmuPlaybackController extends PlaybackController {
 
     @Override
     protected void doStartItem(BaseItemDto item, long position, StreamInfo response) {
-        new Thread(() -> {
+        DANMAKU_LOAD_EXECUTOR.execute(() -> {
             IDanmakuView danmakuView = getDanmakuView();
             if (danmakuView.isPrepared()) {
                 danmakuView.stop();
@@ -131,7 +164,7 @@ public class DanmuPlaybackController extends PlaybackController {
                 setDanmakuStartSeekPosition(-1);
             }
             onPrepareDanmaku(DanmuPlaybackController.this, item);
-        }).start();
+        });
     }
 
     @Override
@@ -196,28 +229,24 @@ public class DanmuPlaybackController extends PlaybackController {
         }
     }
 
-    protected void danmakuStop() {
-        if (mDanmakuView != null && mDanmakuView.isPrepared() && mDanmakuView.isPaused()) {
-            mDanmakuView.stop();
-        }
-    }
-
     private void initDanmaku() {
         // 设置最大显示行数
-        HashMap<Integer, Integer> maxLinesPair = new HashMap<Integer, Integer>();
-        maxLinesPair.put(BaseDanmaku.TYPE_SCROLL_RL, customerUserPreferences.getDanmuRows()); // 滚动弹幕最大显示5行
+        HashMap<Integer, Integer> maxLinesPair = new HashMap<>(DANMAKU_MAP_INITIAL_CAPACITY);
+        // 滚动弹幕按用户设置的最大行数显示
+        maxLinesPair.put(BaseDanmaku.TYPE_SCROLL_RL, customerUserPreferences.getDanmuRows());
         // 设置是否禁止重叠
-        HashMap<Integer, Boolean> overlappingEnablePair = new HashMap<Integer, Boolean>();
+        HashMap<Integer, Boolean> overlappingEnablePair = new HashMap<>(DANMAKU_MAP_INITIAL_CAPACITY);
         overlappingEnablePair.put(BaseDanmaku.TYPE_SCROLL_RL, true);
         overlappingEnablePair.put(BaseDanmaku.TYPE_FIX_TOP, true);
 
         DanamakuAdapter danamakuAdapter = new DanamakuAdapter(mDanmakuView);
         mDanmakuContext = DanmakuContext.create();
-        mDanmakuContext.setDanmakuStyle(customerUserPreferences.getDanmuStyle(), 3)
+        mDanmakuContext.setDanmakuStyle(customerUserPreferences.getDanmuStyle(), DANMAKU_MAX_LINES)
                 .setDuplicateMergingEnabled(true)
                 .setScrollSpeedFactor(customerUserPreferences.getDanmuSpeed())
                 .setScaleTextSize(customerUserPreferences.getDanmuFontSize())
-                .setCacheStuffer(new SpannedCacheStuffer(), danamakuAdapter) // 图文混排使用SpannedCacheStuffer
+                // 图文混排使用 SpannedCacheStuffer
+                .setCacheStuffer(new SpannedCacheStuffer(), danamakuAdapter)
                 .setMaximumLines(maxLinesPair)
                 .preventOverlapping(overlappingEnablePair);
 
@@ -243,13 +272,11 @@ public class DanmuPlaybackController extends PlaybackController {
                     IDanmakuView danmakuView = getDanmakuView();
                     if (danmakuView != null) {
                         long danmakuStartSeekPosition = Math.max(getDanmakuStartSeekPosition(), mCurrentPosition);
+                        danmakuView.start();
                         if (danmakuStartSeekPosition > 0) {
-                            danmakuView.start();
                             danmakuView.seekTo(danmakuStartSeekPosition);
-                        } else {
-                            danmakuView.start();
                         }
-                        if (videoSpeed != 1.0f) {
+                        if (Float.compare(videoSpeed, DEFAULT_VIDEO_SPEED) != 0) {
                             danmakuView.setVideoSpeed(videoSpeed);
                         }
                         resolveDanmakuShow();
@@ -271,15 +298,10 @@ public class DanmuPlaybackController extends PlaybackController {
             danmuXmlFileById = danmuApi.getDanmuXmlFileById(currentlyPlayingItem.getId(), new HashSet<>());
         } catch (Exception e) {
             Context context = mFragment == null ? null : mFragment.getContext();
-            InvalidStatusException invalidStatusException = null;
-            if (e instanceof InvalidStatusException) {
-                invalidStatusException = (InvalidStatusException) e;
-            } else if (e.getCause() instanceof InvalidStatusException) {
-                invalidStatusException = (InvalidStatusException) e.getCause();
-            }
+            InvalidStatusException invalidStatusException = findInvalidStatusException(e);
             if (invalidStatusException != null) {
                 int status = invalidStatusException.getStatus();
-                if (status >= 400 && status < 500) {
+                if (status >= HttpURLConnection.HTTP_BAD_REQUEST && status < HttpURLConnection.HTTP_INTERNAL_ERROR) {
                     CustomerCommonUtils.show(context, "该视频没有弹幕");
                 }
             } else {
@@ -303,12 +325,30 @@ public class DanmuPlaybackController extends PlaybackController {
         return new ByteArrayInputStream(danmuXmlFileById.getContent());
     }
 
+    /**
+     * 从异常链中找出 SDK 的状态码异常。Kotlin 侧不声明受检异常，
+     * 故以 Throwable 为入参以便运行时动态判断（避免编译期"恒为 false"的误报）。
+     *
+     * @param throwable 捕获到的异常
+     * @return 异常链中的状态码异常，未找到时返回 null
+     */
+    private static InvalidStatusException findInvalidStatusException(Throwable throwable) {
+        if (throwable instanceof InvalidStatusException) {
+            return (InvalidStatusException) throwable;
+        }
+        Throwable cause = throwable.getCause();
+        if (cause instanceof InvalidStatusException) {
+            return (InvalidStatusException) cause;
+        }
+        return null;
+    }
+
     public boolean isShowDanmu() {
-        return mDanmaKuShow;
+        return mDanmakuShow;
     }
 
     public void changeDanmuShow(boolean show) {
-        this.mDanmaKuShow = show;
+        this.mDanmakuShow = show;
         resolveDanmakuShow();
     }
 
@@ -317,10 +357,11 @@ public class DanmuPlaybackController extends PlaybackController {
      */
     private void resolveDanmakuShow() {
         mHandler.post(() -> {
-            if (mDanmaKuShow) {
+            if (mDanmakuShow) {
                 onPrepareDanmaku(DanmuPlaybackController.this, getCurrentlyPlayingItem());
-                if (!getDanmakuView().isShown())
+                if (!getDanmakuView().isShown()) {
                     getDanmakuView().show();
+                }
             } else {
                 if (getDanmakuView().isShown()) {
                     getDanmakuView().hide();
@@ -333,7 +374,7 @@ public class DanmuPlaybackController extends PlaybackController {
      * 开始播放弹幕
      */
     private void onPrepareDanmaku(DanmuPlaybackController gsyVideoPlayer, BaseItemDto item) {
-        if (!mDanmaKuShow) {
+        if (!mDanmakuShow) {
             // 未开启不加载
             return;
         }
@@ -362,8 +403,8 @@ public class DanmuPlaybackController extends PlaybackController {
     /**
      * 创建解析器对象，解析输入流
      *
-     * @param stream
-     * @return
+     * @param stream 弹幕 XML 输入流，为 null 时返回空解析器
+     * @return 解析后的弹幕解析器
      */
     private BaseDanmakuParser createParser(InputStream stream) {
 
@@ -394,9 +435,9 @@ public class DanmuPlaybackController extends PlaybackController {
     /**
      * 释放弹幕控件
      */
-    private void releaseDanmaku(DanmuPlaybackController danmakuJellyfinGSYVideoPlayer) {
-        if (danmakuJellyfinGSYVideoPlayer != null && danmakuJellyfinGSYVideoPlayer.getDanmakuView() != null) {
-            danmakuJellyfinGSYVideoPlayer.getDanmakuView().release();
+    private void releaseDanmaku(DanmuPlaybackController controller) {
+        if (controller != null && controller.getDanmakuView() != null) {
+            controller.getDanmakuView().release();
         }
     }
 
@@ -444,11 +485,4 @@ public class DanmuPlaybackController extends PlaybackController {
         this.mDanmakuStartSeekPosition = danmakuStartSeekPosition;
     }
 
-    public void setDanmaKuShow(boolean danmaKuShow) {
-        mDanmaKuShow = danmaKuShow;
-    }
-
-    public boolean getDanmaKuShow() {
-        return mDanmaKuShow;
-    }
 }
