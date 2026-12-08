@@ -14,8 +14,10 @@ fun releaseTime(): String {
 	return now.format(formatter)
 }
 
+// 与 Jellyfin 官方版本保持一致，构建产物文件名自动带此版本号
+val projectVersion = "0.20.2"
+
 android {
-	val projectVersion = "1300.20.0"
 	namespace = "org.jellyfin.androidtv"
 //		val selfAppId = namespace!!;
 	val selfAppId = "com.fengymi.jellyfin.androidtv"
@@ -112,7 +114,7 @@ android {
 	}
 }
 
-base.archivesName.set("jellyfin-androidtv-v${project.getVersionName()}")
+base.archivesName.set("jellyfin-androidtv-v${project.getVersionName(projectVersion)}")
 
 tasks.register("versionTxt") {
 	val path = layout.buildDirectory.asFile.get().resolve("version.txt")
