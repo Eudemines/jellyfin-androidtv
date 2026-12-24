@@ -15,7 +15,7 @@ fun releaseTime(): String {
 }
 
 // 与 Jellyfin 官方版本保持一致，构建产物文件名自动带此版本号
-val projectVersion = "0.20.2"
+val projectVersion = "0.20.3"
 
 android {
 	namespace = "org.jellyfin.androidtv"
