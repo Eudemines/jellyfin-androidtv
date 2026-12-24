@@ -15,6 +15,10 @@ include(":preference")
 
 pluginManagement {
 	repositories {
+		// 国内镜像优先，官方源兜底
+		maven("https://maven.aliyun.com/repository/gradle-plugin")
+		maven("https://maven.aliyun.com/repository/public")
+		maven("https://maven.aliyun.com/repository/google")
 		gradlePluginPortal()
 		mavenCentral()
 		google()
@@ -24,6 +28,9 @@ pluginManagement {
 dependencyResolutionManagement {
 	repositories {
 		mavenLocal()
+		// 国内镜像优先，官方源兜底
+		maven("https://maven.aliyun.com/repository/public")
+		maven("https://maven.aliyun.com/repository/google")
 		mavenCentral()
 		google()
 
